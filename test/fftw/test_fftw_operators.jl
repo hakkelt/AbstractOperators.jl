@@ -181,9 +181,9 @@ end
     using AbstractOperators, FFTWOperators
     using AbstractOperators: get_normal_op, domain_type, codomain_type
 
-    # The normal operators act on (and keep) the domain's element type. They used to be a bare
-    # `Eye(size)`, a Float64 operator that rejected the complex image of a complex DFT (and the
-    # complex codomain of a real one), so ADMM's `BᴴB` failed on `L1TemporalFourier`.
+    # The normal operators act on (and keep) the domain's element type. A bare `Eye(size)` is a
+    # Float64 operator that rejects the complex image of a complex DFT (and the complex codomain of
+    # a real one), which makes ADMM's `BᴴB` fail on `L1TemporalFourier`.
     n, m = 4, 7
     for (T, x) in ((ComplexF64, randn(ComplexF64, n, m)), (Float64, randn(n, m)))
         op = DFT(T, n, m)
