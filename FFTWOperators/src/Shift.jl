@@ -553,7 +553,7 @@ end
 
 # Out of place every element of `y` must be written whatever its sign, so — unlike the in-place
 # kernel — there is no half pass to be had and the loop stays contiguous, the sign coming from a
-# branchless select. Against the previous splatted-`CartesianIndex` loop this is 6.4x on the
+# branchless select. This is 6.4x as fast as a loop over splatted `CartesianIndex`es on the
 # dynamic case, serial (measured, AMD EPYC 7352, ComplexF32, 2026-09-20).
 @inline function _alt_column_linear!(
         y::AbstractArray, x::AbstractArray, ::Val{IN1}, neg::Bool,
@@ -810,15 +810,13 @@ are serial/threaded, so above 1 threading pays:
 uses. `dirs = (2,)` sets it: alternating a dimension other than the first makes whole columns
 uniform, so the kernel's per-column work is a plain scale and there is less of it to spread.
 
-The earlier revision of this table was measured on one-dimensional inputs only, and put the
-threshold at 2^14 on 4.15x at that size. A vector is the one shape that never enters the
-multi-column loop -- it takes the single-column `@batch` kernels instead -- so the sweep never
-exercised the path that carries every real array, and did not see that that path was slower
-threaded than serial at *any* size. The columns above marked `N x N x 8` are that path.
+A vector is the one shape that never enters the multi-column loop -- it takes the
+single-column `@batch` kernels instead -- so the vector column alone would put the threshold at
+2^14, where the multi-column loop that carries every real array is still slower threaded. The
+other columns are that loop.
 
-The shared `THRESHOLD_MEMORY_BOUND` this used to return is 2^18 -- four times too high -- which
-switched threading off for whole classes of real problem: MRT's dynamic encoding operator is
-2^17 elements and was running the alternation on one thread.
+The shared `THRESHOLD_MEMORY_BOUND` (2^18) is four times too high for this operator: it would
+keep a 2^17-element alternation, the size of a dynamic MRI encoding operator, on one thread.
 """
 threading_threshold(::Type{<:SignAlternation}) = 2^16
 is_threaded(::SignAlternation{T, N, M, Th}) where {T, N, M, Th} = Th
