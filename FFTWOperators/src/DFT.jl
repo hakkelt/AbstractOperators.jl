@@ -382,7 +382,7 @@ end
 """
 	_scale_output!(y, scale, threaded)
 
-Divide `y` by the normalization `scale` in place, on the threads the FFTW plan uses.
+Divide `y` by the normalization `scale` in place, on the threads the plan uses.
 
 The normalization is a separate memory-bound pass over the whole output. Left serial behind a
 threaded plan, it becomes the part that stops scaling. On a 128²×8×30 `ComplexF32` cine adjoint,
