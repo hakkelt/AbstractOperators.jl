@@ -175,6 +175,16 @@ end
     y1 = op * x1
     @test norm(op' * (op * x1) - diag_AcA(op) * x1) <= 1.0e-12
     @test norm(op * (op' * y1) - diag_AAc(op) * y1) <= 1.0e-12
+
+    # Only a measuring planner may write to its input, so only it plans on a copy: an
+    # `ESTIMATE` plan is built on `x` itself, without allocating an array the size of `x`.
+    x = randn(ComplexF64, 1 << 16)
+    x0 = copy(x)
+    DFT(x)
+    @test x == x0
+    @test (@allocated DFT(x)) < sizeof(x) ÷ 4
+    DFT(x; flags = FFTW.MEASURE)
+    @test x == x0
 end
 
 @testitem "DFT ORTHO normalization" tags = [:fftw, :DFT] setup = [TestUtils] begin
@@ -363,8 +373,9 @@ end
 @testitem "DCT/IDCT (GPU)" tags = [:gpu, :fftw, :DCT, :IDCT] setup = [TestUtils, GpuEnvSetup] begin
     using AbstractOperators, FFTW, FFTWOperators, GPUEnv, Random
     has_accelerated_dcts = Base.find_package("AcceleratedDCTs") !== nothing
-    # TestUtils installs AcceleratedDCTs on Julia 1.11+; without it the loop below would skip every backend.
-    VERSION >= v"1.11" && @test has_accelerated_dcts
+    # GpuEnvSetup installs AcceleratedDCTs on Julia 1.11+ wherever its KernelAbstractions
+    # requirement can be met; without it the loop below skips every backend.
+    GpuEnvSetup.accelerated_dcts_installable && @test has_accelerated_dcts
 
     # AcceleratedDCTs plans do not support JLArrays.
     for backend in gpu_backends(; include_cpu_backends = false, supports_fftw = true)

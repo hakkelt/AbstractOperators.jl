@@ -476,6 +476,21 @@ end
     @test domain_type(replanned) == domain_type(serial_dft)
     @test replanned * x ≈ serial_dft * x
 
+    # The normalization pass threads with the plan, from `THRESHOLD_MEMORY_BOUND` elements, and
+    # divides exactly as the serial pass does: threading it must not change a single bit.
+    n = AbstractOperators.THRESHOLD_MEMORY_BOUND
+    z = randn(ComplexF32, n)
+    serial_scaled(v) = (w = copy(v); w ./= 3.0; w)
+    @test FFTWOperators._scale_output!(copy(z), 3.0, true) == serial_scaled(z)
+    @test FFTWOperators._scale_output!(z[1:(n - 1)], 3.0, true) == serial_scaled(z[1:(n - 1)])
+    @test FFTWOperators._scale_output!(copy(z), 3.0, false) == serial_scaled(z)
+    for normalization in (FFTWOperators.ORTHO, FFTWOperators.FORWARD, FFTWOperators.BACKWARD)
+        s = DFT(ComplexF32, (n,); threaded = false, normalization)
+        t = DFT(ComplexF32, (n,); threaded = true, normalization)
+        @test t * z ≈ s * z
+        @test t' * z ≈ s' * z
+    end
+
     # IDFT must stay an adjoint-wrapped DFT: that is what makes the DFT/IDFT combination
     # rules fire.
     @test IDFT(8) isa AdjointOperator
@@ -538,24 +553,37 @@ end
     @test is_threaded(op) == false
     @test is_thread_safe(op) == false   # ksp_buffer is operator-owned scratch
 
-    # A copy shares the immutable plan and dcf but gets its own scratch buffer -- sharing
-    # that buffer is precisely what makes the operator unsafe to run from two threads.
+    # A copy gets its own scratch buffer *and* its own plan: `mul!` writes the plan's internal
+    # grids, so two copies sharing one plan race, and a per-thread copy is exactly the case this
+    # is for. `dcf` is read-only in `mul!` and stays shared.
     c = copy_operator(op)
-    @test c.plan === op.plan
+    @test c.plan !== op.plan
+    @test c.dcf === op.dcf
     @test c.ksp_buffer !== op.ksp_buffer
     x = rand(ComplexF64, 16, 16)
     @test op * x ≈ c * x
 
-    # The plan is built for a fixed thread count and backend, so a request for either means
-    # replanning -- recovering the trajectory from the existing plan (`plan.k`) and dcf
-    # rather than refusing, since both are still available.
-    # `threaded = true` is a permission: NFFT grants it only from
-    # `MIN_THREADS_FOR_NFFT` workers up, because below that its threaded path is slower at
-    # every workload size measured (see that constant's provenance table).
+    # Two copies driven concurrently must agree with the serial result -- the property the
+    # shared plan used to break.
+    copies = [copy_operator(op) for _ in 1:2]
+    ref = op * x
+    outs = Vector{Any}(undef, length(copies))
+    Threads.@threads for i in eachindex(copies)
+        outs[i] = copies[i] * x
+    end
+    @test all(o ≈ ref for o in outs)
+
+    # A thread-count change re-plans with the same window. `threaded = true` is granted on CPU
+    # storage: NFFT.jl sizes each stage's tasks by its work, so a small transform on a threaded
+    # plan does not pay for threads it cannot use.
     threaded_copy = copy_operator(op; threaded = true)
-    @test is_threaded(threaded_copy) ==
-        (Threads.nthreads() >= NFFTOperators.MIN_THREADS_FOR_NFFT)
+    @test is_threaded(threaded_copy)
     @test threaded_copy * x ≈ op * x
+    # `threaded = false` is a veto and must hold at any thread count.
+    @test is_threaded(copy_operator(threaded_copy; threaded = false)) == false
+
+    # A storage-backend change still replans, recovering the trajectory from the existing
+    # plan (`plan.k`) and dcf rather than refusing, since both are still available.
 
     storage_copy = copy_operator(op; storage_type = Array)
     @test domain_array_type(storage_copy) <: Array
