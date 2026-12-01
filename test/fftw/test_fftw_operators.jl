@@ -176,15 +176,15 @@ end
     @test norm(op' * (op * x1) - diag_AcA(op) * x1) <= 1.0e-12
     @test norm(op * (op' * y1) - diag_AAc(op) * y1) <= 1.0e-12
 
-    # Only a measuring planner may write to its input, so only it plans on a copy: an
-    # `ESTIMATE` plan is built on `x` itself, without allocating an array the size of `x`.
+    # Planning never writes to its input: the planner keywords of FFTW.jl are accepted and
+    # change nothing.
     x = randn(ComplexF64, 1 << 16)
     x0 = copy(x)
     DFT(x)
     @test x == x0
-    @test (@allocated DFT(x)) < sizeof(x) ÷ 4
-    DFT(x; flags = FFTW.MEASURE)
+    op = DFT(x; flags = FFTW.MEASURE, timelimit = 1.0)
     @test x == x0
+    @test op * x ≈ FFTW.fft(x)
 end
 
 @testitem "DFT ORTHO normalization" tags = [:fftw, :DFT] setup = [TestUtils] begin
@@ -370,38 +370,81 @@ end
     @test is_full_column_rank(op) == false
 end
 
+@testitem "FFT operators: copies own their plans and run concurrently" tags = [:fftw, :threading] setup = [TestUtils] begin
+    using AbstractOperators, FFTWOperators, LinearAlgebra, Random
+    using AbstractOperators: is_thread_safe, copy_operator
+    Random.seed!(0)
+
+    # An FFTL plan keeps its work buffers, so no operator here may be shared between tasks; a
+    # copy replans, keeps the thread count, and can run beside the original.
+    ops = (
+        DFT(ComplexF64, (64, 48)), DFT(Float32, (64, 48), (2,)), IDFT(ComplexF32, (30, 7)),
+        RDFT(Float64, (64, 48)), IRDFT(ComplexF64, (33, 48), 64),
+        DCT(Float64, (64, 48)), IDCT(ComplexF32, (30, 7)),
+    )
+    for op in ops
+        @test !is_thread_safe(op)
+        inner = op isa AdjointOperator ? op.A : op
+        c = copy_operator(op)
+        @test (c isa AdjointOperator ? c.A : c).A !== inner.A
+        @test is_threaded(c) == is_threaded(op)
+        @test is_threaded(copy_operator(op; threaded = false)) == false
+
+        xs = [randn(domain_type(op), size(op, 2)) for _ in 1:(2 * Threads.nthreads())]
+        bs = [randn(codomain_type(op), size(op, 1)) for _ in xs]
+        ref = [op * x for x in xs]
+        ref_adj = [op' * b for b in bs]
+        copies = [copy_operator(op) for _ in xs]
+        ys = Vector{Any}(undef, length(xs))
+        zs = Vector{Any}(undef, length(xs))
+        Threads.@threads for i in eachindex(xs)
+            for _ in 1:10
+                ys[i] = copies[i] * xs[i]
+                zs[i] = copies[i]' * bs[i]
+            end
+        end
+        @test all(ys .≈ ref)
+        @test all(zs .≈ ref_adj)
+
+        # Neither direction writes to its input.
+        x, b = xs[1], bs[1]
+        x0, b0 = copy(x), copy(b)
+        op * x
+        op' * b
+        @test x == x0
+        @test b == b0
+    end
+end
+
 @testitem "DCT/IDCT (GPU)" tags = [:gpu, :fftw, :DCT, :IDCT] setup = [TestUtils, GpuEnvSetup] begin
     using AbstractOperators, FFTW, FFTWOperators, GPUEnv, Random
-    has_accelerated_dcts = Base.find_package("AcceleratedDCTs") !== nothing
-    # GpuEnvSetup installs AcceleratedDCTs on Julia 1.11+ wherever its KernelAbstractions
-    # requirement can be met; without it the loop below skips every backend.
-    GpuEnvSetup.accelerated_dcts_installable && @test has_accelerated_dcts
 
-    # AcceleratedDCTs plans do not support JLArrays.
-    for backend in gpu_backends(; include_cpu_backends = false, supports_fftw = true)
+    # FFTL plans the device DCT through KernelAbstractions, on every backend GPUEnv loads.
+    for backend in gpu_backends()
         Random.seed!(0)
+        for T in (Float32, ComplexF32), dims in ((8, 10), (7, 5, 3))
+            x_cpu = randn(T, dims...)
+            x_gpu = to_gpu(backend, x_cpu)
 
-        has_accelerated_dcts || continue
-        import AcceleratedDCTs
+            dct_op = DCT(x_gpu)
+            @test !is_threaded(dct_op)
+            y_gpu = similar(x_gpu)
+            mul!(y_gpu, dct_op, x_gpu)
+            @test y_gpu isa typeof(x_gpu)
+            @test collect(y_gpu) ≈ dct(x_cpu) rtol = 1.0e-4 atol = 1.0e-4
+            @test collect(x_gpu) == x_cpu
 
-        dims = (8, 10)
-        x_cpu = randn(Float32, dims...)
-        x_gpu = to_gpu(backend, x_cpu)
+            idct_op = IDCT(x_gpu)
+            x_rec_gpu = similar(x_gpu)
+            mul!(x_rec_gpu, idct_op, y_gpu)
+            @test collect(x_rec_gpu) ≈ x_cpu rtol = 1.0e-4 atol = 1.0e-4
 
-        dct_op = DCT(x_gpu)
-        y_gpu = similar(x_gpu)
-        mul!(y_gpu, dct_op, x_gpu)
-        @test y_gpu isa typeof(x_gpu)
-        @test collect(y_gpu) ≈ dct(x_cpu) rtol = 1.0e-4 atol = 1.0e-4
-
-        idct_op = IDCT(x_gpu)
-        x_rec_gpu = similar(x_gpu)
-        mul!(x_rec_gpu, idct_op, y_gpu)
-        @test collect(x_rec_gpu) ≈ x_cpu rtol = 1.0e-4 atol = 1.0e-4
-
-        x_adj_gpu = similar(x_gpu)
-        mul!(x_adj_gpu, dct_op', y_gpu)
-        @test collect(x_adj_gpu) ≈ x_cpu rtol = 1.0e-4 atol = 1.0e-4
+            x_adj_gpu = similar(x_gpu)
+            mul!(x_adj_gpu, dct_op', y_gpu)
+            @test collect(x_adj_gpu) ≈ x_cpu rtol = 1.0e-4 atol = 1.0e-4
+            mul!(x_adj_gpu, idct_op', x_gpu)
+            @test collect(x_adj_gpu) ≈ dct(x_cpu) rtol = 1.0e-4 atol = 1.0e-4
+        end
     end
 end
 

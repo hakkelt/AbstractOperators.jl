@@ -414,7 +414,7 @@ end
         end
     end
 
-    # RDFT/DCT/Conv/Xcorr *do* have a threaded path (FFTW threads their plans), so they
+    # RDFT/DCT/Conv/Xcorr *do* have a threaded path (their FFT plans are threaded), so they
     # answer the same request through their own `_copy_operator_impl` instead, replanning
     # if needed. Sized above MIN_BATCH_WORK_FOR_PARALLEL: the batch gate now has a size
     # component, so a batch over a 16-element operator deliberately stays serial (see the
@@ -453,21 +453,21 @@ end
     using LinearAlgebra, Random
     Random.seed!(0)
 
-    # FFTW is a *counted* thread pool: `threaded` picks a plan-time thread count, so it is
-    # fixed at construction and `is_threaded` reads it back rather than switching a loop.
-    # Above the measured c2c crossover (2^13), so `threaded = true` is granted; below it the
+    # `threaded` picks a plan-time thread count, so it is fixed at construction and
+    # `is_threaded` reads it back rather than switching a loop.
+    # At the measured c2c crossover (2^16), so `threaded = true` is granted; below it the
     # policy declines and `is_threaded` would correctly report false.
-    serial_dft = DFT(Float64, (1 << 14,); threaded = false)
-    threaded_dft = DFT(Float64, (1 << 14,); threaded = true)
+    serial_dft = DFT(Float64, (1 << 16,); threaded = false)
+    threaded_dft = DFT(Float64, (1 << 16,); threaded = true)
     @test supports_threading(serial_dft) == true
     @test is_threaded(serial_dft) == false
     @test is_threaded(threaded_dft) == (Threads.nthreads() > 1)
 
-    x = randn(1 << 14)
+    x = randn(1 << 16)
     @test serial_dft * x ≈ threaded_dft * x
 
-    # `num_threads`, FFTW's own spelling, still works and still wins.
-    @test is_threaded(DFT(Float64, (1 << 14,); num_threads = 1)) == false
+    # `num_threads`, FFTW.jl's spelling, still works and still wins.
+    @test is_threaded(DFT(Float64, (1 << 16,); num_threads = 1)) == false
 
     # Switching the flag has to replan, and must preserve the *domain* element type --
     # for a real-input DFT the codomain is complex, so replanning from the codomain would
@@ -496,16 +496,15 @@ end
     @test IDFT(8) isa AdjointOperator
     @test AbstractOperators.can_be_combined(DFT(ComplexF64, 8), IDFT(8))
 
-    # `Conv`/`Xcorr` plan their own FFTW transforms (DSPOperators does not depend on
-    # DSP.jl), so they follow the same counted-thread-pool contract as DFT above: below
-    # the size policy's threshold `threaded = true` is declined, above it it is granted.
+    # `Conv`/`Xcorr` plan their own FFTL transforms (DSPOperators does not depend on
+    # DSP.jl), so they follow the same plan-time thread contract as DFT above: below the
+    # size policy's threshold `threaded = true` is declined, above it it is granted.
     #
     # The above-threshold half of that contract is checked on `_dsp_fftw_num_threads`
-    # itself rather than on a constructed operator. `THRESHOLD_C2C` is 2^19 (measured; see
-    # its docstring), and these operators plan with `FFTW.MEASURE`, so building one at that
-    # size costs about a minute -- far too much for a contract test. The operator-level
-    # checks below therefore stay small and cover the *granted* path through `num_threads`,
-    # which bypasses the size policy by design.
+    # itself rather than on a constructed operator, which would need 2^19-element buffers
+    # (`THRESHOLD_C2C`, measured; see its docstring). The operator-level checks below stay
+    # small and cover the *granted* path through `num_threads`, which bypasses the size
+    # policy by design.
     let n_below = DSPOperators.THRESHOLD_C2C - 1, n_above = DSPOperators.THRESHOLD_C2C
         @test DSPOperators._dsp_fftw_num_threads(nothing, true, n_below, zeros(1)) == 1
         @test DSPOperators._dsp_fftw_num_threads(nothing, true, n_above, zeros(1)) ==
@@ -596,18 +595,18 @@ end
     using AbstractOperators, FFTWOperators, Random
     Random.seed!(0)
 
-    # FFTW threads these transform kinds -- measured at n = 2^22 with 8 threads:
-    # r2c (RDFT) 3.08x, r2r forward (DCT) 2.25x, r2r inverse (IDCT) 1.91x. That is why they
-    # carry a plan-time thread count rather than being declared unthreaded.
-    # Above every FFTW crossover measured for these kinds (c2c 2^13, r2r 2^15, r2c 2^15),
-    # so `threaded = true` is a permission the policy grants.
-    n = 1 << 16
+    # These transform kinds carry a plan-time thread count rather than being declared
+    # unthreaded. The sizes are above the 2^16 crossover (IRDFT gates on its n ÷ 2 + 1 complex
+    # input), so `threaded = true` is a permission the policy grants. The DCTs are 2D: a 1D
+    # one is always planned serial.
+    n = 1 << 19
     x = randn(n)
+    x2 = randn(512, 1024)
     z = randn(ComplexF64, n ÷ 2 + 1)
 
     for (serial, threaded, inp) in (
-            (DCT(Float64, (n,); threaded = false), DCT(Float64, (n,); threaded = true), x),
-            (IDCT(Float64, (n,); threaded = false), IDCT(Float64, (n,); threaded = true), x),
+            (DCT(Float64, size(x2); threaded = false), DCT(Float64, size(x2); threaded = true), x2),
+            (IDCT(Float64, size(x2); threaded = false), IDCT(Float64, size(x2); threaded = true), x2),
             (RDFT(Float64, (n,); threaded = false), RDFT(Float64, (n,); threaded = true), x),
             (
                 IRDFT(ComplexF64, (n ÷ 2 + 1,), n; threaded = false),
@@ -618,8 +617,8 @@ end
         @test is_threaded(serial) == false
         @test is_threaded(threaded) == (Threads.nthreads() > 1)
 
-        # Threading an FFT changes the schedule inside FFTW, not the transform, but FFTW is
-        # free to reassociate, so `≈` rather than `==`.
+        # Threading an FFT changes the schedule, not the transform, but the threaded plan may
+        # reassociate, so `≈` rather than `==`.
         @test serial * inp ≈ threaded * inp
 
         # Round-tripping the flag replans and stays numerically equivalent.
@@ -841,7 +840,7 @@ end
 
     # `threaded = true` on a copy is a permission. Two blocks are too few for the DCAT
     # block loop, so the threading has to stay inside the blocks.
-    d = DCAT(DFT(ComplexF64, (1 << 15,)), DFT(ComplexF64, (1 << 15,)))
+    d = DCAT(DFT(ComplexF64, (1 << 16,)), DFT(ComplexF64, (1 << 16,)))
     @test is_threaded(copy_operator(d; threaded = true)) == is_threaded(d)
     @test is_threaded(d) == (Threads.nthreads() > 1)
 
@@ -922,4 +921,3 @@ end
     X = JLArray(randn(Float32, 2, 3))
     @test collect(L * X) ≈ collect(X) * collect(L.b)
 end
-
