@@ -822,8 +822,14 @@ function get_normal_op(
         L::SpreadingBatchOpThreadSafe{dT, cT, dM, cM, sD, N, M, opT}
     ) where {dT, cT, dM, cM, sD, N, M, opT}
     new_ops = get_normal_op.(L.operators)
-    return SpreadingBatchOpThreadSafe{dT, cT, dM, dM, sD, N, N, typeof(new_ops[1])}(
-        new_ops, L.domain_size, L.codomain_size, L.batch_indices
+    # A normal operator maps the domain to itself, so BOTH sizes are `L.domain_size` — as every
+    # other `get_normal_op(::SpreadingBatchOp*)` method here does — and the codomain element type
+    # is the domain's, as the single-threaded method above already has it. With the codomain size
+    # the normal operator would claim the *subsampled* codomain shape, and `Compose` would size
+    # the buffer between LᴴL's halves wrongly whenever the operators differ per batch element
+    # (e.g. one ky mask per frame).
+    return SpreadingBatchOpThreadSafe{dT, dT, dM, dM, sD, N, N, typeof(new_ops[1])}(
+        new_ops, L.domain_size, L.domain_size, L.batch_indices
     )
 end
 function get_normal_op(
