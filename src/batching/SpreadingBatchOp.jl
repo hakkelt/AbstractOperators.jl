@@ -451,6 +451,35 @@ function get_nested_ops(op, collection)
     return collection
 end
 
+# The generators below call `get_spreading_dims` and `get_spreading_operator_item_expr`. While the
+# package precompiles, a generator sees only the methods defined before it, so both stay above
+# their first `@generated` caller.
+function get_spreading_dims(
+        ::Type{<:SpreadingBatchOpSingleThreaded{T1, T2, dM, cM, sD}}
+    ) where {T1, T2, dM, cM, sD}
+    return sD
+end
+function get_spreading_dims(
+        ::Type{<:SpreadingBatchOpThreadSafe{T1, T2, dM, cM, sD}}
+    ) where {T1, T2, dM, cM, sD}
+    return sD
+end
+function get_spreading_dims(
+        ::Type{<:SpreadingBatchOpCopying{T1, T2, dM, cM, sD}}
+    ) where {T1, T2, dM, cM, sD}
+    return sD
+end
+function get_spreading_dims(
+        ::Type{<:SpreadingBatchOpLocking{T1, T2, dM, cM, sD}}
+    ) where {T1, T2, dM, cM, sD}
+    return sD
+end
+function get_spreading_dims(
+        ::Type{<:SpreadingBatchOpFixedOperator{T1, T2, dM, cM, sD}}
+    ) where {T1, T2, dM, cM, sD}
+    return sD
+end
+
 @generated function mul!(
         out::AbstractArray,
         op::SpreadingBatchOpSingleThreaded,
@@ -873,30 +902,8 @@ function get_batch_dim_mask(op_dims, spreading_dims, batch_size)
     )
 end
 
-function get_spreading_dims(
-        ::Type{<:SpreadingBatchOpSingleThreaded{T1, T2, dM, cM, sD}}
-    ) where {T1, T2, dM, cM, sD}
-    return sD
-end
-function get_spreading_dims(
-        ::Type{<:SpreadingBatchOpThreadSafe{T1, T2, dM, cM, sD}}
-    ) where {T1, T2, dM, cM, sD}
-    return sD
-end
-function get_spreading_dims(
-        ::Type{<:SpreadingBatchOpCopying{T1, T2, dM, cM, sD}}
-    ) where {T1, T2, dM, cM, sD}
-    return sD
-end
-function get_spreading_dims(
-        ::Type{<:SpreadingBatchOpLocking{T1, T2, dM, cM, sD}}
-    ) where {T1, T2, dM, cM, sD}
-    return sD
-end
-function get_spreading_dims(
-        ::Type{<:SpreadingBatchOpFixedOperator{T1, T2, dM, cM, sD}}
-    ) where {T1, T2, dM, cM, sD}
-    return sD
+function get_spreading_operator_item_expr(spreading_dims, op_expr)
+    return Expr(:ref, op_expr, [Expr(:ref, :batch_idx, i) for i in spreading_dims]...)
 end
 
 @generated function get_threadsafe_spreading_operator(op, batch_idx)
@@ -923,10 +930,6 @@ end
             get_spreading_dims(op), :(op.operators[thread_idx])
         ),
     )
-end
-
-function get_spreading_operator_item_expr(spreading_dims, op_expr)
-    return Expr(:ref, op_expr, [Expr(:ref, :batch_idx, i) for i in spreading_dims]...)
 end
 
 @generated function get_lock(op, batch_idx)
