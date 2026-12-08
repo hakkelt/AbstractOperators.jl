@@ -159,24 +159,33 @@ NormalGetIndex([domain_type=Float64::Type,] dim_in::Tuple, idx...)
 Optimized implementation of Grammian operator for `GetIndex`, i.e., A' * A, where A is a `GetIndex` operator.
 This operator is used internally by `GetIndex` to provide an optimized normal operator.
 """
-struct NormalGetIndex{I, N, T, S} <: LinearOperator
+struct NormalGetIndex{I, N, T, S, Th} <: LinearOperator
     dim_in::NTuple{N, Int}
     idx::I
-    function NormalGetIndex(T, S, dim_in::NTuple{N, Int}, idx) where {N}
+    function NormalGetIndex(T, S, dim_in::NTuple{N, Int}, idx; threaded::Bool = true) where {N}
         if !(idx isa Tuple)
             idx = (idx,)
         end
         checkbounds(CartesianIndices(dim_in), idx...)
-        return new{typeof(idx), N, T, S}(dim_in, idx)
+        Th = _normal_getindex_fusable(typeof(idx), S) &&
+            _elementwise_threaded(NormalGetIndex, threaded, T, dim_in, S)
+        return new{typeof(idx), N, T, S, Th}(dim_in, idx)
     end
 end
 
 AdjointOperator(L::NormalGetIndex) = L
 
-@inbounds function mul!(y::AbstractArray, L::NormalGetIndex, b::AbstractArray)
+# A trailing mask runs as a one-step pointwise kernel, threaded when the operator is, also when
+# no neighbouring pointwise operator of a `Compose` fuses with it.
+function mul!(y::AbstractArray, L::NormalGetIndex, b::AbstractArray)
     check(y, L, b)
+    if _pw_kind(typeof(L)) isa PwMapKind
+        steps = _pw_steps(L)
+        _pw_fits(y, b, steps, PwPlain(), (0, 1)) &&
+            return _pw_kernel!(y, b, steps, PwPlain(), (0, 1), is_threaded(L))
+    end
     fill!(y, 0)
-    setindex!(y, view(b, L.idx...), L.idx...)
+    @inbounds setindex!(y, view(b, L.idx...), L.idx...)
     return y
 end
 
@@ -185,8 +194,9 @@ end
 # when the mask is set at `(j - 1) ÷ inner + 1`, `inner` being the length of the leading
 # dimensions.
 function _pw_kind(::Type{<:NormalGetIndex{I, N, T, S}}) where {I, N, T, S}
-    return S <: Array && _pw_trailing_mask(I) ? PwMapKind() : PwNoneKind()
+    return _normal_getindex_fusable(I, S) ? PwMapKind() : PwNoneKind()
 end
+_normal_getindex_fusable(::Type{I}, ::Type{S}) where {I, S} = S <: Array && _pw_trailing_mask(I)
 _pw_trailing_mask(::Type{Tuple{}}) = false
 _pw_trailing_mask(::Type{I}) where {I <: Tuple} = _pw_trailing_mask(fieldtype(I, 1), I)
 _pw_trailing_mask(::Type{Colon}, ::Type{I}) where {I} = _pw_trailing_mask(Base.tuple_type_tail(I))
@@ -210,6 +220,8 @@ codomain_array_type(::GetIndex{I, N, M, T, S}) where {I, N, M, T, S} = S
 codomain_array_type(::NormalGetIndex{I, N, T, S}) where {I, N, T, S} = S
 is_thread_safe(L::GetIndex) = true
 is_thread_safe(L::NormalGetIndex) = true
+is_threaded(::NormalGetIndex{I, N, T, S, Th}) where {I, N, T, S, Th} = Th
+supports_threading(::NormalGetIndex{I, N, T, S}) where {I, N, T, S} = _normal_getindex_fusable(I, S)
 
 size(L::GetIndex) = (L.dim_out, L.dim_in)
 size(L::NormalGetIndex) = (L.dim_in, L.dim_in)
@@ -297,4 +309,14 @@ function _copy_operator_impl(
     ) where {I, N, M, T, S}
     new_at = storage_type === nothing ? _array_wrapper_type(S) : storage_type
     return GetIndex(T, op.dim_in, op.idx; array_type = new_at)
+end
+
+# Only `threaded` is honoured; a storage change takes the generic path, which refuses it.
+function _copy_operator_impl(
+        op::NormalGetIndex{I, N, T, S, Th}; storage_type = nothing, threaded = nothing
+    ) where {I, N, T, S, Th}
+    storage_type === nothing || return invoke(
+        _copy_operator_impl, Tuple{AbstractOperator}, op; storage_type, threaded
+    )
+    return NormalGetIndex(T, S, op.dim_in, op.idx; threaded = something(threaded, Th))
 end

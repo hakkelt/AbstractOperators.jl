@@ -895,3 +895,16 @@ end
     @test collect(L * X) ≈ collect(X) * collect(L.b)
 end
 
+@testitem "Threading contract: NormalGetIndex with a trailing mask" tags = [
+    :linearoperator, :threading, :GetIndex,
+] setup = [TestUtils, ThreadingContract] begin
+    using AbstractOperators, Random
+    Random.seed!(0)
+
+    dims = (64, 64, 64)
+    mask = rand(Bool, 64, 64)
+    x = randn(dims)
+    test_threading_contract(
+        (; threaded) -> AbstractOperators.NormalGetIndex(Float64, Array{Float64}, dims, (:, mask); threaded), x
+    )
+end
