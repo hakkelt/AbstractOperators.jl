@@ -282,3 +282,34 @@ end
     @test size(y) == (length(cart),)
     @test y == x[cart]
 end
+
+@testitem "NormalGetIndex applies a mask as one pass" tags = [:linearoperator, :GetIndex] setup = [TestUtils] begin
+    using Random, LinearAlgebra, AbstractOperators
+    Random.seed!(0)
+
+    # Trailing mask over the last two of three dimensions, and a mask over the whole array: both
+    # run as a pointwise kernel and support threading.
+    dims = (6, 5, 4)
+    trailing = rand(Bool, 5, 4)
+    N = AbstractOperators.NormalGetIndex(Float64, Array{Float64}, dims, (:, trailing))
+    x = randn(dims)
+    @test N * x == x .* reshape(trailing, 1, 5, 4)
+    @test supports_threading(N)
+
+    whole = rand(Bool, dims)
+    Nw = AbstractOperators.NormalGetIndex(Float64, Array{Float64}, dims, whole)
+    @test Nw * x == x .* whole
+    @test supports_threading(Nw)
+
+    # Any other index keeps the generic path and has no threaded one.
+    Nr = AbstractOperators.NormalGetIndex(Float64, Array{Float64}, dims, (2:4, :, :))
+    expected = zero(x)
+    expected[2:4, :, :] .= x[2:4, :, :]
+    @test Nr * x == expected
+    @test !supports_threading(Nr)
+    @test !is_threaded(Nr)
+
+    # A non-Array output (a view) takes the generic path too.
+    y = view(zeros(6, 5, 4), :, :, :)
+    @test mul!(y, N, x) == x .* reshape(trailing, 1, 5, 4)
+end
