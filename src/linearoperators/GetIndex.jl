@@ -46,6 +46,10 @@ end
 
 _prepare_getindex_intvec(idx, ::Type{<:AbstractArray}) = idx
 _prepare_getindex_boolmask(mask, ::Type{<:AbstractArray}) = mask
+# The index tuple as the operator stores it, for storage `S`: unchanged on the host. A device
+# backend moves its array components to the device once here, so that applying the operator does
+# not upload them (and check them against the host) on every call.
+_prepare_getindex_tuple(idx::Tuple, ::Type{<:AbstractArray}) = idx
 
 # Constructors
 # default
@@ -57,7 +61,7 @@ function GetIndex(
         return Eye(domain_type, dim_in)
     else
         S = _normalize_array_type(array_type, domain_type)
-        return GetIndex(domain_type, S, dim_out, dim_in, idx)
+        return GetIndex(domain_type, S, dim_out, dim_in, _prepare_getindex_tuple(idx, S))
     end
 end
 
@@ -99,7 +103,7 @@ function GetIndex(x::AbstractArray, idx::Tuple)
         return Eye(eltype(x), dim_in)
     else
         S = _array_wrapper(x){eltype(x)}
-        return GetIndex(eltype(x), S, dim_out, dim_in, idx)
+        return GetIndex(eltype(x), S, dim_out, dim_in, _prepare_getindex_tuple(idx, S))
     end
 end
 function GetIndex(
@@ -173,10 +177,13 @@ end
 
 AdjointOperator(L::NormalGetIndex) = L
 
-@inbounds function mul!(y::AbstractArray, L::NormalGetIndex, b::AbstractArray)
+# The constructor has checked `idx` against `dim_in`, and `check` the sizes of `y` and `b`, so
+# the views skip their bounds checks: on a device each would reduce over the index array and read
+# the result back to the host.
+function mul!(y::AbstractArray, L::NormalGetIndex, b::AbstractArray)
     check(y, L, b)
     fill!(y, 0)
-    setindex!(y, view(b, L.idx...), L.idx...)
+    @inbounds view(y, L.idx...) .= view(b, L.idx...)
     return y
 end
 
