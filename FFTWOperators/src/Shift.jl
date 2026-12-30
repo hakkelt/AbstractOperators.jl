@@ -7,7 +7,7 @@ abstract type ShiftOp <: LinearOperator end
     FFTShift([T::Type=Float64,] dim_in::Tuple, [dirs])
     FFTShift(dim_in...)
 
-Creates a `LinearOperator` that permutes the array like `FFTW.fftshift` over the given `dirs`.
+Creates a `LinearOperator` that permutes the array like `fftshift` over the given `dirs`.
 `dirs` must contain at least one dimension; each must be within `1:length(dim_in)`.
 
 ```jldoctest
@@ -40,7 +40,7 @@ end
     IFFTShift([T::Type=Float64,] dim_in::Tuple, [dirs])
     IFFTShift(dim_in...)
 
-Creates a `LinearOperator` that permutes the array like `FFTW.ifftshift` over `dirs`.
+Creates a `LinearOperator` that permutes the array like `ifftshift` over `dirs`.
 `dirs` must contain at least one dimension; each must be within `1:length(dim_in)`.
 
 ```jldoctest
@@ -242,22 +242,22 @@ end
 
 function mul!(y::AbstractArray, L::FFTShift, b::AbstractArray)
     check(y, L, b)
-    return FFTW.fftshift!(y, b, L.dirs)
+    return fftshift!(y, b, L.dirs)
 end
 
 function mul!(y::AbstractArray, L::IFFTShift, b::AbstractArray)
     check(y, L, b)
-    return FFTW.ifftshift!(y, b, L.dirs)
+    return ifftshift!(y, b, L.dirs)
 end
 
 function mul!(y::AbstractArray, L::AdjointOperator{<:FFTShift}, b::AbstractArray)
     check(y, L, b)
-    return FFTW.ifftshift!(y, b, L.A.dirs)
+    return ifftshift!(y, b, L.A.dirs)
 end
 
 function mul!(y::AbstractArray, L::AdjointOperator{<:IFFTShift}, b::AbstractArray)
     check(y, L, b)
-    return FFTW.fftshift!(y, b, L.A.dirs)
+    return fftshift!(y, b, L.A.dirs)
 end
 
 """
@@ -899,26 +899,26 @@ the shift is kept.
 
 # Examples
 ```jldoctest
-julia> using FFTWOperators, FFTW
+julia> using FFTWOperators, FFTL
 
 julia> x = rand(15);
 
 julia> F = fftshift_op(DFT(15); domain_shifts=(1,)) # 15 is odd, so the shift becomes a phase ramp (╲)
 ╲*ℱ  ℝ^15 -> ℂ^15
 
-julia> F * x ≈ FFTW.fft(FFTW.fftshift(x))
+julia> F * x ≈ FFTL.fft(FFTL.fftshift(x))
 true
 
 julia> F = fftshift_op(DFT(15); codomain_shifts=(1,))
 ⇉*ℱ  ℝ^15 -> ℂ^15
 
-julia> F * x ≈ FFTW.fftshift(FFTW.fft(x))
+julia> F * x ≈ FFTL.fftshift(FFTL.fft(x))
 true
 
 julia> F = fftshift_op(DFT(15); domain_shifts=(1,), codomain_shifts=(1,))
 Π  ℝ^15 -> ℂ^15
 
-julia> F * x ≈ FFTW.fftshift(FFTW.fft(FFTW.fftshift(x)))
+julia> F * x ≈ FFTL.fftshift(FFTL.fft(FFTL.fftshift(x)))
 true
 
 julia> F = fftshift_op(DFT(16); codomain_shifts=(1,)) # note that 16 is even, so we get a SignAlternation (±)
@@ -944,26 +944,26 @@ the shift is kept.
 
 # Examples
 ```jldoctest
-julia> using FFTWOperators, FFTW
+julia> using FFTWOperators, FFTL
 
 julia> x = rand(ComplexF64, 15);
 
 julia> F = ifftshift_op(IDFT(15); domain_shifts=(1,))
 ╲*ℱ⁻¹  ℂ^15 -> ℂ^15
 
-julia> F * x ≈ FFTW.ifft(FFTW.ifftshift(x))
+julia> F * x ≈ FFTL.ifft(FFTL.ifftshift(x))
 true
 
 julia> F = ifftshift_op(IDFT(15); codomain_shifts=(1,))
 ℱ⁻¹*╲  ℂ^15 -> ℂ^15
 
-julia> F * x ≈ FFTW.ifftshift(FFTW.ifft(x))
+julia> F * x ≈ FFTL.ifftshift(FFTL.ifft(x))
 true
 
 julia> F = ifftshift_op(IDFT(15); domain_shifts=(1,), codomain_shifts=(1,))
 Π  ℂ^15 -> ℂ^15
 
-julia> F * x ≈ FFTW.ifftshift(FFTW.ifft(FFTW.ifftshift(x)))
+julia> F * x ≈ FFTL.ifftshift(FFTL.ifft(FFTL.ifftshift(x)))
 true
 
 julia> F = ifftshift_op(IDFT(16); codomain_shifts=(1,)) # note that 16 is even, so we get a SignAlternation (±)
